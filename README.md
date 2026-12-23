@@ -2,7 +2,7 @@
 
 A small Windows PowerShell tool that shows **which processes are using your GPU's VRAM** and helps you **safely free it up** — handy for clearing space before loading a local LLM.
 
-`nvidia-smi` can't report per-process memory on Windows (a WDDM driver limitation), so this tool reads the per-process GPU memory counters that Windows itself maintains — the same source Task Manager uses.
+`nvidia-smi` can't report per-process memory on Windows (a WDDM driver limitation), so this tool reads the per-process GPU memory counters that Windows itself maintains.
 
 ## Usage
 
@@ -35,9 +35,10 @@ A small Windows PowerShell tool that shows **which processes are using your GPU'
 - Windows 10/11 (uses Windows performance counters; any GPU vendor works for the per-process report)
 - NVIDIA GPU + `nvidia-smi` for the totals bar and the free-space target feature (degrades gracefully without it)
 
-## Known quirk
+## About the numbers
 
-Some NVIDIA driver versions report absurd (terabyte-scale) values for certain processes — often **NVIDIA Overlay** and **dwm** — in the Windows GPU counters. The tool flags these as `??` instead of trusting them. Separately, NVIDIA Overlay is a known VRAM leaker: if your free VRAM mysteriously shrinks over time, disabling the overlay in the NVIDIA app is the usual fix.
+- The per-app figures come from the Windows `Local Usage` counter: VRAM the app is holding right now. The similar `Dedicated Usage` counter is not used because it can be hugely inflated for some processes (for example, 24 GB for **NVIDIA Overlay** when it really held 16 MB).
+- Per-app figures add up to less than the total in the usage bar. The tool shows the rest on its own line, as memory Windows doesn't attribute to any one app.
 
 ## License
 

@@ -60,13 +60,13 @@ function Get-GpuTotals {
 }
 
 function Get-VramByProcess {
-    param([int]$TotalMB = 32768)
-    # Per-process dedicated GPU memory via Windows performance counters
-    # (nvidia-smi cannot report per-process memory under the WDDM driver).
-    $samples = (Get-Counter '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction Stop).CounterSamples |
+    # Per-process GPU memory via Windows performance counters (nvidia-smi
+    # cannot report per-process memory under the WDDM driver).
+    # Use 'Local Usage', not 'Dedicated Usage': the latter can be wildly
+    # inflated for overlay/compositor processes, summing to far more than the
+    # card physically has.
+    $samples = (Get-Counter '\GPU Process Memory(*)\Local Usage' -ErrorAction Stop).CounterSamples |
         Where-Object CookedValue -gt 0
-
-    $capBytes = [int64]$TotalMB * 1MB
 
     $samples | ForEach-Object {
         if ($_.InstanceName -match 'pid_(\d+)_') {
@@ -76,22 +76,17 @@ function Get-VramByProcess {
         $bytes = ($_.Group | Measure-Object Bytes -Sum).Sum
         $proc  = Get-Process -Id $_.Name -ErrorAction SilentlyContinue
         if (-not $proc) { return }
-        # Some NVIDIA driver versions report absurd values (terabytes) for
-        # certain processes in this counter. Flag anything > physical VRAM.
-        $bogus = $bytes -gt $capBytes
         [pscustomobject]@{
             ProcId    = $proc.Id
             Name      = $proc.ProcessName
-            VramMB    = if ($bogus) { $null } else { [math]::Round($bytes / 1MB) }
-            Bogus     = $bogus
+            VramMB    = [math]::Round($bytes / 1MB)
             Window    = $proc.MainWindowTitle
             Path      = $proc.Path
             Protected = ($Protected -contains $proc.ProcessName) -or
                         ($proc.Path -and $proc.Path -like 'C:\Windows\*')
             Process   = $proc
         }
-    } | Sort-Object -Property @{Expression = 'Bogus'; Descending = $false},
-                              @{Expression = 'VramMB'; Descending = $true}
+    } | Sort-Object VramMB -Descending
 }
 
 function Show-Status {
@@ -108,13 +103,12 @@ function Show-Status {
         Write-Host ''
     } else {
         Write-Warning 'nvidia-smi not found - totals unavailable, showing per-process counters only.'
-        $totals = [pscustomobject]@{ TotalMB = 32768 }
     }
 
-    $rows = Get-VramByProcess -TotalMB $totals.TotalMB | Where-Object { $_.VramMB -ge 25 -or $_.Bogus }
-    $rows | ForEach-Object {
+    $all = @(Get-VramByProcess)
+    $all | Where-Object VramMB -ge 25 | ForEach-Object {
         [pscustomobject]@{
-            'VRAM'    = if ($_.Bogus) { '??*' } else { '{0:N0} MB' -f $_.VramMB }
+            'VRAM'    = '{0:N0} MB' -f $_.VramMB
             'PID'     = $_.ProcId
             'Process' = $_.Name
             'Status'  = if ($_.Protected) { '[protected]' } else { '' }
@@ -122,10 +116,11 @@ function Show-Status {
         }
     } | Format-Table -AutoSize
 
-    if ($rows | Where-Object Bogus) {
-        Write-Host '  * ?? = NVIDIA driver counter bug: reported value exceeds physical VRAM.' -ForegroundColor DarkYellow
-        Write-Host '    Actual usage unknown. NVIDIA Overlay is a known VRAM leaker - if it' -ForegroundColor DarkYellow
-        Write-Host '    shows here, disabling the overlay in the NVIDIA app often frees memory.' -ForegroundColor DarkYellow
+    if ($totals) {
+        $listedMB = ($all | Measure-Object VramMB -Sum).Sum
+        $otherMB  = [math]::Max(0, $totals.UsedMB - $listedMB)
+        Write-Host ("  Apps: {0:N1} GB   Not attributed to any one app: about {1:N1} GB" -f `
+            ($listedMB / 1024), ($otherMB / 1024)) -ForegroundColor DarkGray
         Write-Host ''
     }
 }
@@ -143,9 +138,8 @@ function Invoke-Free {
         return
     }
 
-    $totalMB = if ($totals) { $totals.TotalMB } else { 32768 }
-    $candidates = Get-VramByProcess -TotalMB $totalMB |
-        Where-Object { -not $_.Protected -and -not $_.Bogus -and $_.VramMB -ge $MinMB }
+    $candidates = Get-VramByProcess |
+        Where-Object { -not $_.Protected -and $_.VramMB -ge $MinMB }
 
     if (-not $candidates) {
         Write-Host "No closable processes using >= $MinMB MB of VRAM." -ForegroundColor Green
